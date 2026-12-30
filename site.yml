@@ -1,0 +1,10 @@
+---
+- import_playbook: playbooks/00-preflight.yml
+- import_playbook: playbooks/10-common.yml
+- import_playbook: playbooks/20-harbor.yml
+- import_playbook: playbooks/30-kubernetes.yml
+- import_playbook: playbooks/40-storage.yml
+- import_playbook: playbooks/50-argocd.yml
+- import_playbook: playbooks/60-monitoring.yml
+- import_playbook: playbooks/70-postgresql.yml
+- import_playbook: playbooks/90-verify.yml

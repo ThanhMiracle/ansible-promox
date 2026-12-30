@@ -1,0 +1,8 @@
+---
+- name: Install standalone Harbor registry
+  hosts: harbor
+  become: true
+  any_errors_fatal: true
+  roles:
+    - docker
+    - harbor

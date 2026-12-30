@@ -1,0 +1,23 @@
+---
+- name: Create kubeadm certificate directory
+  ansible.builtin.file:
+    path: /etc/kubernetes/pki/etcd
+    state: directory
+    mode: "0700"
+- name: Retrieve external etcd client credentials
+  ansible.builtin.slurp:
+    src: "{{ etcd_pki_root }}/{{ item.src }}"
+  delegate_to: "{{ kube_bootstrap_host }}"
+  register: client_pki
+  loop:
+    - {src: ca.crt, dest: etcd/ca.crt}
+    - {src: apiserver-etcd-client.crt, dest: apiserver-etcd-client.crt}
+    - {src: apiserver-etcd-client.key, dest: apiserver-etcd-client.key}
+  no_log: true
+- name: Install external etcd TLS client files
+  ansible.builtin.copy:
+    content: "{{ item.content | b64decode }}"
+    dest: "/etc/kubernetes/pki/{{ item.item.dest }}"
+    mode: "0600"
+  loop: "{{ client_pki.results }}"
+  no_log: true

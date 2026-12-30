@@ -1,0 +1,49 @@
+---
+- name: Create private CA workspace on first control plane
+  ansible.builtin.file:
+    path: "{{ etcd_pki_root }}"
+    state: directory
+    mode: "0700"
+- name: Create etcd CA (never regenerated automatically)
+  ansible.builtin.command:
+    argv: [openssl, req, -x509, -newkey, "rsa:4096", -nodes, -sha256, -days, "3650", -subj, /CN=Orderly-etcd-CA, -addext, "basicConstraints=critical,CA:TRUE", -addext, "keyUsage=critical,keyCertSign,cRLSign", -keyout, ca.key, -out, ca.crt]
+    chdir: "{{ etcd_pki_root }}"
+    creates: "{{ etcd_pki_root }}/ca.crt"
+  no_log: true
+- name: Generate member and API client CSRs
+  ansible.builtin.command:
+    argv: [openssl, req, -new, -newkey, "rsa:2048", -nodes, -subj, "/CN={{ item }}", -keyout, "{{ item }}.key", -out, "{{ item }}.csr"]
+    chdir: "{{ etcd_pki_root }}"
+    creates: "{{ etcd_pki_root }}/{{ item }}.csr"
+  loop: "{{ groups['etcd'] + ['apiserver-etcd-client'] }}"
+  no_log: true
+- name: Prepare member certificate extensions
+  ansible.builtin.copy:
+    dest: "{{ etcd_pki_root }}/{{ item }}.ext"
+    mode: "0600"
+    content: |
+      basicConstraints=critical,CA:FALSE
+      keyUsage=critical,digitalSignature,keyEncipherment
+      extendedKeyUsage=serverAuth,clientAuth
+      subjectAltName=IP:{{ hostvars[item].ansible_host }},IP:127.0.0.1,DNS:{{ item }}
+  loop: "{{ groups['etcd'] }}"
+- name: Prepare client certificate extensions
+  ansible.builtin.copy:
+    dest: "{{ etcd_pki_root }}/apiserver-etcd-client.ext"
+    mode: "0600"
+    content: |
+      basicConstraints=critical,CA:FALSE
+      keyUsage=critical,digitalSignature,keyEncipherment
+      extendedKeyUsage=clientAuth
+- name: Sign etcd certificates
+  ansible.builtin.command:
+    argv: [openssl, x509, -req, -in, "{{ item }}.csr", -CA, ca.crt, -CAkey, ca.key, -CAcreateserial, -days, "825", -sha256, -extfile, "{{ item }}.ext", -out, "{{ item }}.crt"]
+    chdir: "{{ etcd_pki_root }}"
+    creates: "{{ etcd_pki_root }}/{{ item }}.crt"
+  loop: "{{ groups['etcd'] + ['apiserver-etcd-client'] }}"
+  no_log: true
+- name: Ensure private keys remain restricted
+  ansible.builtin.file:
+    path: "{{ etcd_pki_root }}/{{ item }}.key"
+    mode: "0600"
+  loop: "{{ groups['etcd'] + ['apiserver-etcd-client', 'ca'] }}"

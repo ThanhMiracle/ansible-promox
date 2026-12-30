@@ -1,0 +1,7 @@
+---
+- name: Prepare all Ubuntu VMs
+  hosts: all
+  become: true
+  any_errors_fatal: true
+  roles:
+    - common

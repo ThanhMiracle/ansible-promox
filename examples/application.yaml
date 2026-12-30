@@ -1,0 +1,16 @@
+# EDIT repoURL AND path before applying on argocd-01 (management cluster).
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: orderly-service
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/YOUR_ORGANIZATION/YOUR_GITOPS_REPOSITORY.git
+    targetRevision: main
+    path: services/example
+  destination:
+    server: https://192.168.1.100:8443
+    namespace: orderly
+  syncPolicy: {}

@@ -1,0 +1,30 @@
+global_defs {
+    router_id {{ inventory_hostname }}
+    enable_script_security
+    script_user root
+}
+vrrp_script check_haproxy {
+    script "/usr/local/sbin/check-orderly-haproxy"
+    interval 2
+    fall 2
+    rise 2
+}
+vrrp_instance ORDERLY_API {
+    state BACKUP
+    interface {{ vrrp_interface }}
+    virtual_router_id {{ vrrp_router_id }}
+    priority {{ 110 if inventory_hostname == kube_bootstrap_host else 100 }}
+    advert_int 1
+    unicast_src_ip {{ ansible_host }}
+    unicast_peer {
+{% for host in groups['control_plane'] if host != inventory_hostname %}
+        {{ hostvars[host].ansible_host }}
+{% endfor %}
+    }
+    virtual_ipaddress {
+        {{ kube_api_vip }}/32 dev {{ vrrp_interface }}
+    }
+    track_script {
+        check_haproxy
+    }
+}

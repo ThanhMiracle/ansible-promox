@@ -1,0 +1,14 @@
+---
+- name: Configure main cluster metrics collector and scoped identity
+  hosts: control_plane[0]
+  become: true
+  any_errors_fatal: true
+  roles:
+    - monitoring_access
+- name: Run external monitoring stack with Docker Compose
+  hosts: monitoring
+  become: true
+  any_errors_fatal: true
+  roles:
+    - docker
+    - monitoring

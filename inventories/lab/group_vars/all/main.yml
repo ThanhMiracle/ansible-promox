@@ -1,0 +1,51 @@
+---
+# Node topology comes from hosts.ini. Change versions deliberately; no in-place upgrades.
+kube_minor: "1.35"
+kube_api_port: 8443
+kube_api_backend_port: 6443
+kube_endpoint: "{{ kube_api_vip }}:{{ kube_api_port }}"
+kube_pod_cidr: 10.244.0.0/16
+kube_service_cidr: 10.96.0.0/12
+argocd_pod_cidr: 10.245.0.0/16
+argocd_service_cidr: 10.112.0.0/12
+kube_cri_socket: unix:///run/containerd/containerd.sock
+kube_bootstrap_host: "{{ groups['control_plane'][0] }}"
+kube_bootstrap_ip: "{{ hostvars[kube_bootstrap_host].ansible_host }}"
+argocd_host: "{{ groups['argocd'][0] }}"
+harbor_host: "{{ groups['harbor'][0] }}"
+harbor_address: "{{ hostvars[harbor_host].ansible_host }}"
+storage_host: "{{ groups['storage'][0] }}"
+storage_address: "{{ hostvars[storage_host].ansible_host }}"
+monitoring_host: "{{ groups['monitoring'][0] }}"
+monitoring_address: "{{ hostvars[monitoring_host].ansible_host }}"
+# VRRP uses unicast. Set vrrp_interface via host_vars if default route is not the LAN.
+vrrp_interface: "{{ ansible_default_ipv4.interface }}"
+vrrp_router_id: 81
+etcd_version: v3.6.6
+etcd_download_base: https://github.com/etcd-io/etcd/releases/download
+etcd_pki_root: /root/orderly-etcd-pki
+etcd_data_dir: /var/lib/etcd
+etcd_cluster_token: orderly-lab-etcd
+helm_version: v3.19.0
+cilium_chart_version: "1.20.6"
+nfs_csi_chart_version: "4.12.1"
+argocd_chart_version: "9.4.16"
+ksm_chart_version: "7.1.0"
+haproxy_ingress_chart_version: "1.44.3"
+install_haproxy_ingress: true
+harbor_version: v2.13.2
+# Optional independently verified sha256 of the Harbor release installer.
+harbor_installer_sha256: ""
+harbor_data_dir: /data/harbor
+nfs_export_path: /srv/orderly/nfs
+nfs_storage_class: nfs-shared
+nfs_is_default: true
+managed_namespace: orderly
+ingress_http_nodeport: 30080
+ingress_https_nodeport: 30443
+prometheus_image: prom/prometheus:v3.5.0
+grafana_image: grafana/grafana:12.3.3
+prometheus_retention_time: 7d
+prometheus_retention_size: 5GB
+# Loopback only; SSH tunnels provide administrative access.
+monitoring_bind_address: 127.0.0.1

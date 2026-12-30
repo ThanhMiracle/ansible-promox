@@ -1,0 +1,94 @@
+---
+- name: Verify main Kubernetes
+  hosts: control_plane[0]
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Get main cluster nodes
+      ansible.builtin.command: kubectl --kubeconfig=/etc/kubernetes/admin.conf get nodes -o wide
+      register: nodes
+      changed_when: false
+    - name: Display main cluster
+      ansible.builtin.debug:
+        var: nodes.stdout_lines
+    - name: Verify exact expected cluster membership
+      ansible.builtin.command: 'kubectl --kubeconfig=/etc/kubernetes/admin.conf get nodes -o json'
+      register: nodes_json
+      changed_when: false
+    - name: Assert main cluster contains only its four nodes
+      ansible.builtin.assert:
+        that:
+          - (nodes_json.stdout | from_json)['items'] | map(attribute='metadata.name') | list | sort == groups['kubernetes'] | sort
+    - name: Get all workloads
+      ansible.builtin.command: kubectl --kubeconfig=/etc/kubernetes/admin.conf get pods -A -o wide
+      register: pods
+      changed_when: false
+    - name: Show main workloads
+      ansible.builtin.debug:
+        var: pods.stdout_lines
+    - name: Verify storage class
+      ansible.builtin.command: "kubectl --kubeconfig=/etc/kubernetes/admin.conf get storageclass {{ nfs_storage_class }}"
+      changed_when: false
+- name: Verify dedicated Argo CD Kubernetes
+  hosts: argocd
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Get management nodes as JSON
+      ansible.builtin.command: kubectl --kubeconfig=/etc/kubernetes/admin.conf get nodes -o json
+      register: management_nodes
+      changed_when: false
+    - name: Check only management VM is a member
+      ansible.builtin.assert:
+        that:
+          - (management_nodes.stdout | from_json)['items'] | map(attribute='metadata.name') | list == [inventory_hostname]
+    - name: Verify Argo CD workloads
+      ansible.builtin.command: kubectl --kubeconfig=/etc/kubernetes/admin.conf -n argocd get pods
+      register: argo_pods
+      changed_when: false
+    - name: Show Argo CD pods
+      ansible.builtin.debug:
+        var: argo_pods.stdout_lines
+    - name: Check main cluster registration secret exists
+      ansible.builtin.command: kubectl --kubeconfig=/etc/kubernetes/admin.conf -n argocd get secret orderly-lab-cluster -o name
+      changed_when: false
+- name: Verify Harbor HTTPS
+  hosts: harbor
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Check Harbor health
+      ansible.builtin.uri:
+        url: "https://{{ harbor_address }}/api/v2.0/health"
+      register: harbor_status
+      failed_when: harbor_status.status != 200 or harbor_status.json.status != 'healthy'
+- name: Verify external monitoring
+  hosts: monitoring
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Wait for Prometheus to scrape all expected targets
+      ansible.builtin.uri:
+        url: "http://{{ monitoring_bind_address }}:9090/api/v1/targets?state=active"
+        return_content: true
+      register: targets
+      until: >-
+        (targets.json.data.activeTargets | default([]) | selectattr('health', 'equalto', 'up') | list | length)
+        >= (groups['all'] | length) + (groups['control_plane'] | length) + 2
+      retries: 12
+      delay: 10
+    - name: Show target health without credentials
+      ansible.builtin.debug:
+        msg: "{{ targets.json.data.activeTargets | map(attribute='scrapeUrl') | list }}"
+    - name: Check Grafana health
+      ansible.builtin.uri:
+        url: "http://{{ monitoring_bind_address }}:3000/api/health"
+- name: Verify standalone PostgreSQL
+  hosts: postgresql
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Verify PostgreSQL accepts local SQL connections
+      ansible.builtin.import_role:
+        name: postgresql
+        tasks_from: verify.yml

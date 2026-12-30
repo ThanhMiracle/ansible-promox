@@ -1,0 +1,89 @@
+---
+- name: Prepare monitoring directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: "0755"
+  loop:
+    - /opt/orderly-monitoring
+    - /opt/orderly-monitoring/prometheus
+    - /opt/orderly-monitoring/grafana/provisioning/datasources
+- name: Copy cluster CA certificate
+  ansible.builtin.copy:
+    dest: /opt/orderly-monitoring/prometheus/kube-ca.crt
+    content: "{{ hostvars[kube_bootstrap_host].monitoring_cluster_ca.content | b64decode }}"
+    mode: "0644"
+- name: Install read-only monitoring token
+  ansible.builtin.copy:
+    dest: /opt/orderly-monitoring/prometheus/kube.token
+    content: "{{ hostvars[kube_bootstrap_host].prometheus_token.stdout | b64decode }}"
+    owner: root
+    group: "65534"
+    mode: "0640"
+  no_log: true
+- name: Configure Prometheus
+  ansible.builtin.template:
+    src: prometheus.yml.j2
+    dest: /opt/orderly-monitoring/prometheus/prometheus.yml
+    mode: "0644"
+- name: Provision first Grafana datasource
+  ansible.builtin.copy:
+    dest: /opt/orderly-monitoring/grafana/provisioning/datasources/prometheus.yml
+    mode: "0644"
+    content: |
+      apiVersion: 1
+      datasources:
+        - name: Prometheus
+          type: prometheus
+          access: proxy
+          url: http://prometheus:9090
+          isDefault: true
+          editable: false
+- name: Store Grafana admin password securely
+  ansible.builtin.copy:
+    dest: /opt/orderly-monitoring/grafana/admin-password
+    content: "{{ vault_grafana_admin_password }}"
+    owner: root
+    group: "472"
+    mode: "0640"
+  no_log: true
+- name: Render Compose file
+  ansible.builtin.template:
+    src: compose.yml.j2
+    dest: /opt/orderly-monitoring/compose.yml
+    mode: "0644"
+- name: Validate Compose syntax
+  ansible.builtin.command: docker compose config --quiet
+  args:
+    chdir: /opt/orderly-monitoring
+  changed_when: false
+- name: Validate Prometheus configuration
+  ansible.builtin.command: docker compose run --rm --no-deps --entrypoint /bin/promtool prometheus check config /etc/prometheus/prometheus.yml
+  args:
+    chdir: /opt/orderly-monitoring
+  changed_when: false
+- name: Start external Prometheus and Grafana
+  ansible.builtin.command: docker compose up -d
+  args:
+    chdir: /opt/orderly-monitoring
+  register: monitor_up
+  changed_when: "'Started' in monitor_up.stderr or 'Created' in monitor_up.stderr or 'Recreated' in monitor_up.stderr"
+- name: Wait for Prometheus
+  ansible.builtin.uri:
+    url: "http://{{ monitoring_bind_address }}:9090/-/ready"
+  register: prometheus_ready
+  until: prometheus_ready.status == 200
+  retries: 20
+  delay: 5
+- name: Reload Prometheus current scrape configuration
+  ansible.builtin.uri:
+    url: "http://{{ monitoring_bind_address }}:9090/-/reload"
+    method: POST
+    status_code: 200
+- name: Wait for Grafana
+  ansible.builtin.uri:
+    url: "http://{{ monitoring_bind_address }}:3000/api/health"
+  register: grafana_ready
+  until: grafana_ready.status == 200
+  retries: 20
+  delay: 5

@@ -1,0 +1,159 @@
+---
+- name: Prepare application cluster nodes (NOT Argo CD or monitoring)
+  hosts: kubernetes
+  become: true
+  any_errors_fatal: true
+  roles:
+    - kube_node
+- name: Configure the redundant API load balancer
+  hosts: control_plane
+  become: true
+  any_errors_fatal: true
+  roles:
+    - api_lb
+- name: Create the external etcd CA and TLS certificates
+  hosts: control_plane[0]
+  become: true
+  any_errors_fatal: true
+  roles:
+    - etcd_pki
+- name: Start the three etcd members
+  hosts: etcd
+  become: true
+  any_errors_fatal: true
+  roles:
+    - etcd
+- name: Install etcd client credentials on the two masters
+  hosts: control_plane
+  become: true
+  any_errors_fatal: true
+  roles:
+    - etcd_client
+- name: Validate quorum and initialize the main cluster
+  hosts: control_plane[0]
+  become: true
+  any_errors_fatal: true
+  pre_tasks:
+    - name: Check every external etcd endpoint before kubeadm
+      ansible.builtin.command: >-
+        /usr/local/bin/etcdctl
+        --endpoints={% for host in groups['etcd'] %}https://{{ hostvars[host].ansible_host }}:2379{{ ',' if not loop.last else '' }}{% endfor %}
+        --cacert=/etc/kubernetes/pki/etcd/ca.crt
+        --cert=/etc/kubernetes/pki/apiserver-etcd-client.crt
+        --key=/etc/kubernetes/pki/apiserver-etcd-client.key endpoint health
+      register: etcd_health
+      retries: 30
+      delay: 5
+      until: etcd_health.rc == 0
+      changed_when: false
+  roles:
+    - helm
+    - kube_init
+- name: Identify nodes still requiring join
+  hosts: kubernetes
+  become: true
+  any_errors_fatal: true
+  tasks:
+    - name: Check kubelet bootstrap result
+      ansible.builtin.stat:
+        path: /etc/kubernetes/kubelet.conf
+      register: kube_joined
+- name: Issue short-lived join credentials from first control plane
+  hosts: control_plane[0]
+  become: true
+  any_errors_fatal: true
+  tasks:
+    - name: Generate worker join command (30-minute token)
+      ansible.builtin.command: kubeadm token create --kubeconfig /etc/kubernetes/admin.conf --ttl 30m --print-join-command
+      register: kube_join_command
+      no_log: true
+      when: groups['kubernetes'] | map('extract', hostvars, 'kube_joined') | map(attribute='stat.exists') | select('equalto', false) | list | length > 0
+    - name: Upload control-plane certificates
+      ansible.builtin.command: kubeadm init phase upload-certs --config /etc/kubernetes/orderly-kubeadm.yml --upload-certs
+      register: cert_upload
+      no_log: true
+      when: not hostvars[groups['control_plane'][1]].kube_joined.stat.exists
+- name: Join second control plane
+  hosts: control_plane[1]
+  become: true
+  any_errors_fatal: true
+  tasks:
+    - name: Join with temporary control-plane certificate key
+      ansible.builtin.command: >-
+        {{ hostvars[kube_bootstrap_host].kube_join_command.stdout }}
+        --control-plane
+        --certificate-key {{ hostvars[kube_bootstrap_host].cert_upload.stdout_lines[-1] }}
+        --apiserver-advertise-address {{ ansible_host }}
+        --node-name {{ inventory_hostname }}
+        --cri-socket {{ kube_cri_socket }}
+      when: not kube_joined.stat.exists
+      no_log: true
+- name: Join application worker nodes
+  hosts: worker
+  become: true
+  any_errors_fatal: true
+  tasks:
+    - name: Join worker with temporary token
+      ansible.builtin.command: >-
+        {{ hostvars[kube_bootstrap_host].kube_join_command.stdout }}
+        --node-name {{ inventory_hostname }} --cri-socket {{ kube_cri_socket }}
+      when: not kube_joined.stat.exists
+      no_log: true
+- name: Wait until the four main nodes become Ready
+  hosts: control_plane[0]
+  become: true
+  any_errors_fatal: true
+  tasks:
+    - name: Wait for each registered expected node
+      ansible.builtin.command: "kubectl --kubeconfig=/etc/kubernetes/admin.conf wait --for=condition=Ready node/{{ item }} --timeout=600s"
+      loop: "{{ groups['kubernetes'] }}"
+      changed_when: false
+    - name: Wait for CoreDNS
+      ansible.builtin.command: kubectl --kubeconfig=/etc/kubernetes/admin.conf -n kube-system rollout status deployment/coredns --timeout=300s
+      changed_when: false
+    - name: Install application HAProxy ingress via Helm (separate from API LB)
+      kubernetes.core.helm:
+        name: haproxy-ingress
+        chart_ref: kubernetes-ingress
+        chart_repo_url: https://haproxytech.github.io/helm-charts
+        chart_version: "{{ haproxy_ingress_chart_version }}"
+        release_namespace: ingress-system
+        create_namespace: true
+        kubeconfig: /etc/kubernetes/admin.conf
+        wait: true
+        timeout: 10m
+        release_values:
+          controller:
+            replicaCount: 2
+            service:
+              type: NodePort
+              nodePorts:
+                http: "{{ ingress_http_nodeport | int }}"
+                https: "{{ ingress_https_nodeport | int }}"
+              externalTrafficPolicy: Cluster
+      when: install_haproxy_ingress | bool
+    - name: Save the main cluster kubeconfig on the Ansible controller
+      when: not ansible_check_mode
+      vars:
+        kubeconfig_artifacts_dir: "{{ playbook_dir | dirname }}/artifacts"
+      block:
+        - name: Read /etc/kubernetes/admin.conf from the first control plane
+          ansible.builtin.slurp:
+            src: /etc/kubernetes/admin.conf
+          register: kube_admin_conf
+          no_log: true
+        - name: Create the local artifacts directory
+          ansible.builtin.file:
+            path: "{{ kubeconfig_artifacts_dir }}"
+            state: directory
+            mode: '0700'
+          delegate_to: localhost
+          become: false
+        - name: Write artifacts/main.kubeconfig
+          ansible.builtin.copy:
+            content: "{{ kube_admin_conf.content | b64decode }}"
+            dest: "{{ kubeconfig_artifacts_dir }}/main.kubeconfig"
+            mode: '0600'
+          delegate_to: localhost
+          become: false
+          no_log: true

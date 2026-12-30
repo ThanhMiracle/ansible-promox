@@ -1,0 +1,46 @@
+---
+- name: Determine local installed Kubernetes patch
+  ansible.builtin.command: kubeadm version -o short
+  register: kubeadm_version_output
+  changed_when: false
+- name: Check existing initialization
+  ansible.builtin.stat:
+    path: /etc/kubernetes/admin.conf
+  register: kube_initialized
+- name: Render kubeadm bootstrap config
+  ansible.builtin.template:
+    src: kubeadm.yml.j2
+    dest: /etc/kubernetes/orderly-kubeadm.yml
+    mode: "0600"
+  when: not kube_initialized.stat.exists
+- name: Initialize Kubernetes (new host only)
+  ansible.builtin.command: kubeadm init --config /etc/kubernetes/orderly-kubeadm.yml
+  when: not kube_initialized.stat.exists
+  no_log: true
+- name: Wait for API readiness
+  ansible.builtin.command: kubectl --kubeconfig=/etc/kubernetes/admin.conf get --raw=/readyz
+  register: kube_api_ready
+  until: kube_api_ready.rc == 0
+  retries: 30
+  delay: 10
+  changed_when: false
+- name: Install Cilium CNI without replacing kube-proxy
+  kubernetes.core.helm:
+    name: cilium
+    chart_ref: cilium
+    chart_repo_url: https://helm.cilium.io/
+    chart_version: "{{ cilium_chart_version }}"
+    release_namespace: kube-system
+    kubeconfig: /etc/kubernetes/admin.conf
+    wait: false
+    release_values:
+      ipam:
+        mode: kubernetes
+      kubeProxyReplacement: false
+      operator:
+        replicas: 1
+      hubble:
+        enabled: false
+- name: Wait until Cilium daemon is ready on bootstrapped node
+  ansible.builtin.command: kubectl --kubeconfig=/etc/kubernetes/admin.conf -n kube-system rollout status daemonset/cilium --timeout=600s
+  changed_when: false

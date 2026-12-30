@@ -1,0 +1,64 @@
+---
+- name: Allow scheduling on standalone management control plane
+  ansible.builtin.command: >-
+    kubectl --kubeconfig=/etc/kubernetes/admin.conf taint nodes
+    {{ inventory_hostname }} node-role.kubernetes.io/control-plane-
+  register: argo_untaint
+  failed_when: argo_untaint.rc != 0 and 'not found' not in argo_untaint.stderr
+  changed_when: argo_untaint.rc == 0
+- name: Wait for management node Ready
+  ansible.builtin.command: "kubectl --kubeconfig=/etc/kubernetes/admin.conf wait --for=condition=Ready node/{{ inventory_hostname }} --timeout=600s"
+  changed_when: false
+- name: Install Argo CD in standalone Kubernetes (not main cluster)
+  kubernetes.core.helm:
+    name: argocd
+    chart_ref: argo-cd
+    chart_repo_url: https://argoproj.github.io/argo-helm
+    chart_version: "{{ argocd_chart_version }}"
+    release_namespace: argocd
+    create_namespace: true
+    kubeconfig: /etc/kubernetes/admin.conf
+    wait: true
+    timeout: 15m
+    release_values:
+      server:
+        service:
+          type: ClusterIP
+      redis-ha:
+        enabled: false
+      configs:
+        cm:
+          application.instanceLabelKey: argocd.argoproj.io/instance
+      controller:
+        replicas: 1
+      repoServer:
+        replicas: 1
+      applicationSet:
+        replicas: 1
+- name: Verify VIP reachable from standalone cluster host
+  ansible.builtin.wait_for:
+    host: "{{ kube_api_vip }}"
+    port: "{{ kube_api_port }}"
+    timeout: 30
+- name: Register main cluster in Argo CD using verified TLS
+  ansible.builtin.command: kubectl --kubeconfig=/etc/kubernetes/admin.conf apply -f -
+  args:
+    stdin: |
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: orderly-lab-cluster
+        namespace: argocd
+        labels:
+          argocd.argoproj.io/secret-type: cluster
+      type: Opaque
+      stringData:
+        name: orderly-lab
+        server: https://{{ kube_endpoint }}
+        namespaces: {{ managed_namespace }}
+        clusterResources: "false"
+        config: |
+          {{ {'bearerToken': (hostvars[kube_bootstrap_host].argo_token.stdout | b64decode), 'tlsClientConfig': {'insecure': false, 'caData': hostvars[kube_bootstrap_host].main_cluster_ca.content}} | to_json }}
+  register: argo_cluster
+  no_log: true
+  changed_when: "'unchanged' not in argo_cluster.stdout"

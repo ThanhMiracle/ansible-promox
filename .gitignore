@@ -1,0 +1,8 @@
+.venv/
+*.retry
+*.pyc
+__pycache__/
+.vault-pass
+inventories/*/group_vars/all/vault.yml
+artifacts/
+.env

@@ -1,0 +1,19 @@
+---
+- name: Install PostgreSQL from Ubuntu packages
+  ansible.builtin.apt:
+    name: postgresql
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+    lock_timeout: 300
+  register: postgresql_packages
+
+- name: Enable and start PostgreSQL
+  ansible.builtin.systemd_service:
+    name: postgresql
+    enabled: true
+    state: started
+  when: not ansible_check_mode or not postgresql_packages.changed
+
+- name: Verify the PostgreSQL installation
+  ansible.builtin.import_tasks: verify.yml

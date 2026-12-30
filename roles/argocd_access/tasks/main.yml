@@ -1,0 +1,77 @@
+---
+- name: Apply narrowly scoped deployment permissions to main cluster
+  ansible.builtin.command: kubectl --kubeconfig=/etc/kubernetes/admin.conf apply -f -
+  args:
+    stdin: |
+      apiVersion: v1
+      kind: Namespace
+      metadata:
+        name: {{ managed_namespace }}
+      ---
+      apiVersion: v1
+      kind: ServiceAccount
+      metadata:
+        name: argocd-deployer
+        namespace: {{ managed_namespace }}
+      ---
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: RoleBinding
+      metadata:
+        name: argocd-deployer
+        namespace: {{ managed_namespace }}
+      subjects:
+        - kind: ServiceAccount
+          name: argocd-deployer
+          namespace: {{ managed_namespace }}
+      roleRef:
+        apiGroup: rbac.authorization.k8s.io
+        kind: ClusterRole
+        name: admin
+      ---
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: ClusterRole
+      metadata:
+        name: orderly-argocd-discovery
+      rules:
+        - apiGroups: [""]
+          resources: ["namespaces"]
+          verbs: ["get", "list", "watch"]
+      ---
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: ClusterRoleBinding
+      metadata:
+        name: orderly-argocd-discovery
+      subjects:
+        - kind: ServiceAccount
+          name: argocd-deployer
+          namespace: {{ managed_namespace }}
+      roleRef:
+        apiGroup: rbac.authorization.k8s.io
+        kind: ClusterRole
+        name: orderly-argocd-discovery
+      ---
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: argocd-deployer-token
+        namespace: {{ managed_namespace }}
+        annotations:
+          kubernetes.io/service-account.name: argocd-deployer
+      type: kubernetes.io/service-account-token
+  register: argocd_rbac
+  changed_when: "'created' in argocd_rbac.stdout or 'configured' in argocd_rbac.stdout"
+- name: Wait for deployment token
+  ansible.builtin.command: >-
+    kubectl --kubeconfig=/etc/kubernetes/admin.conf
+    -n {{ managed_namespace }} get secret argocd-deployer-token
+    -o jsonpath={.data.token}
+  register: argo_token
+  until: argo_token.rc == 0 and argo_token.stdout | length > 0
+  retries: 20
+  delay: 5
+  no_log: true
+  changed_when: false
+- name: Read main cluster public CA
+  ansible.builtin.slurp:
+    src: /etc/kubernetes/pki/ca.crt
+  register: main_cluster_ca

@@ -1,0 +1,59 @@
+---
+- name: Wait for Cloud-init to complete
+  ansible.builtin.command:
+    cmd: cloud-init status --wait
+  register: cloud_init_result
+  changed_when: false
+  failed_when: cloud_init_result.rc not in [0, 2]
+  when: not ansible_check_mode
+
+- name: Report recoverable Cloud-init errors
+  ansible.builtin.debug:
+    msg: >
+      Cloud-init completed with recoverable errors on
+      {{ inventory_hostname }}.
+      Review cloud-init status --long.
+  when:
+    - not ansible_check_mode
+    - cloud_init_result.rc == 2
+
+- name: Install baseline packages and host metrics exporter
+  ansible.builtin.apt:
+    name:
+      - ca-certificates
+      - curl
+      - gnupg
+      - openssl
+      - chrony
+      - jq
+      - prometheus-node-exporter
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+    lock_timeout: 300
+  register: apt_result
+  until: apt_result is succeeded
+  retries: 3
+  delay: 15
+
+- name: Set unique hostname
+  ansible.builtin.hostname:
+    name: "{{ inventory_hostname }}"
+
+- name: Maintain managed host entries
+  ansible.builtin.blockinfile:
+    path: /etc/hosts
+    marker: "# {mark} ORDERLY INVENTORY"
+    block: |
+      {% for host in groups['all'] %}
+      {{ hostvars[host].ansible_host }} {{ host }}
+      {% endfor %}
+
+- name: Enable time sync and exporter
+  ansible.builtin.systemd:
+    name: "{{ item }}"
+    enabled: true
+    state: started
+  loop:
+    - chrony
+    - prometheus-node-exporter

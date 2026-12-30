@@ -1,0 +1,21 @@
+---
+- name: Prepare a separate upstream kubeadm Kubernetes host
+  hosts: argocd
+  become: true
+  any_errors_fatal: true
+  roles:
+    - kube_node
+    - helm
+    - kube_init
+- name: Authorize Argo CD on the application cluster
+  hosts: control_plane[0]
+  become: true
+  any_errors_fatal: true
+  roles:
+    - argocd_access
+- name: Deploy Argo CD and register main cluster
+  hosts: argocd
+  become: true
+  any_errors_fatal: true
+  roles:
+    - argocd

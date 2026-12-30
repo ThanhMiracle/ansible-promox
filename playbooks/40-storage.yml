@@ -1,0 +1,45 @@
+---
+- name: Set up NFS on storage VM (also external etcd member)
+  hosts: storage
+  become: true
+  any_errors_fatal: true
+  roles:
+    - nfs_server
+- name: Install dynamic NFS CSI provisioner and storage class
+  hosts: control_plane[0]
+  become: true
+  any_errors_fatal: true
+  tasks:
+    - name: Install CSI NFS driver
+      kubernetes.core.helm:
+        name: csi-driver-nfs
+        chart_ref: csi-driver-nfs
+        chart_repo_url: https://raw.githubusercontent.com/kubernetes-csi/csi-driver-nfs/master/charts
+        chart_version: "{{ nfs_csi_chart_version }}"
+        release_namespace: kube-system
+        kubeconfig: /etc/kubernetes/admin.conf
+        wait: true
+        timeout: 10m
+    - name: Apply NFS StorageClass
+      ansible.builtin.command: kubectl --kubeconfig=/etc/kubernetes/admin.conf apply -f -
+      args:
+        stdin: |
+          apiVersion: storage.k8s.io/v1
+          kind: StorageClass
+          metadata:
+            name: {{ nfs_storage_class }}
+            annotations:
+              storageclass.kubernetes.io/is-default-class: "{{ nfs_is_default | bool | string | lower }}"
+          provisioner: nfs.csi.k8s.io
+          parameters:
+            server: {{ storage_address }}
+            share: {{ nfs_export_path }}
+            mountPermissions: "0777"
+            onDelete: retain
+          reclaimPolicy: Retain
+          volumeBindingMode: Immediate
+          allowVolumeExpansion: true
+          mountOptions:
+            - nfsvers=4.1
+      register: storageclass_result
+      changed_when: "'unchanged' not in storageclass_result.stdout"

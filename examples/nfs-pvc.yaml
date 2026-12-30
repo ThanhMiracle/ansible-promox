@@ -1,0 +1,12 @@
+# Example for the main cluster. Apply only when testing NFS.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: orderly-shared-test
+  namespace: orderly
+spec:
+  storageClassName: nfs-shared
+  accessModes: [ReadWriteMany]
+  resources:
+    requests:
+      storage: 1Gi

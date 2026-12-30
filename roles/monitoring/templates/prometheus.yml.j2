@@ -1,0 +1,37 @@
+global:
+  scrape_interval: 30s
+  evaluation_interval: 30s
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ['localhost:9090']
+  - job_name: vm-node-exporter
+    static_configs:
+{% for host in groups['all'] %}
+      - targets: ['{{ hostvars[host].ansible_host }}:9100']
+        labels:
+          vm: '{{ host }}'
+{% endfor %}
+  - job_name: kubernetes-apiserver
+    scheme: https
+    metrics_path: /metrics
+    authorization:
+      type: Bearer
+      credentials_file: /etc/prometheus/kube.token
+    tls_config:
+      ca_file: /etc/prometheus/kube-ca.crt
+    static_configs:
+      - targets:
+{% for host in groups['control_plane'] %}
+          - '{{ hostvars[host].ansible_host }}:6443'
+{% endfor %}
+  - job_name: kube-state-metrics
+    scheme: https
+    metrics_path: /api/v1/namespaces/orderly-observability/services/http:kube-state-metrics:8080/proxy/metrics
+    authorization:
+      type: Bearer
+      credentials_file: /etc/prometheus/kube.token
+    tls_config:
+      ca_file: /etc/prometheus/kube-ca.crt
+    static_configs:
+      - targets: ['{{ kube_endpoint }}']

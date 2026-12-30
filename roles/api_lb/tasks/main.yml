@@ -1,0 +1,35 @@
+---
+- name: Install API load balancer and VRRP
+  ansible.builtin.apt:
+    name: [haproxy, keepalived]
+    state: present
+- name: Render API TCP load balancer
+  ansible.builtin.template:
+    src: haproxy.cfg.j2
+    dest: /etc/haproxy/haproxy.cfg
+    mode: "0644"
+    validate: haproxy -c -f %s
+  register: haproxy_config
+- name: Start HAProxy
+  ansible.builtin.systemd:
+    name: haproxy
+    enabled: true
+    state: "{{ 'restarted' if haproxy_config.changed else 'started' }}"
+- name: Install health check
+  ansible.builtin.copy:
+    dest: /usr/local/sbin/check-orderly-haproxy
+    mode: "0755"
+    content: |
+      #!/bin/sh
+      systemctl is-active --quiet haproxy
+- name: Configure Keepalived VRRP
+  ansible.builtin.template:
+    src: keepalived.conf.j2
+    dest: /etc/keepalived/keepalived.conf
+    mode: "0600"
+  register: keepalived_config
+- name: Start Keepalived
+  ansible.builtin.systemd:
+    name: keepalived
+    enabled: true
+    state: "{{ 'restarted' if keepalived_config.changed else 'started' }}"

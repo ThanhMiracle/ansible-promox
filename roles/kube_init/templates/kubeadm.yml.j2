@@ -1,0 +1,36 @@
+apiVersion: kubeadm.k8s.io/v1beta4
+kind: InitConfiguration
+localAPIEndpoint:
+  advertiseAddress: {{ ansible_host }}
+  bindPort: 6443
+nodeRegistration:
+  name: {{ inventory_hostname }}
+  criSocket: {{ kube_cri_socket }}
+---
+apiVersion: kubeadm.k8s.io/v1beta4
+kind: ClusterConfiguration
+clusterName: {{ 'orderly-management' if inventory_hostname in groups['argocd'] else 'orderly-lab' }}
+kubernetesVersion: {{ kubeadm_version_output.stdout }}
+controlPlaneEndpoint: "{{ (ansible_host ~ ':6443') if inventory_hostname in groups['argocd'] else kube_endpoint }}"
+apiServer:
+  certSANs:
+    - {{ ansible_host }}
+{% if inventory_hostname not in groups['argocd'] %}
+    - {{ kube_api_vip }}
+etcd:
+  external:
+    endpoints:
+{% for host in groups['etcd'] %}
+      - https://{{ hostvars[host].ansible_host }}:2379
+{% endfor %}
+    caFile: /etc/kubernetes/pki/etcd/ca.crt
+    certFile: /etc/kubernetes/pki/apiserver-etcd-client.crt
+    keyFile: /etc/kubernetes/pki/apiserver-etcd-client.key
+{% endif %}
+networking:
+  podSubnet: {{ argocd_pod_cidr if inventory_hostname in groups['argocd'] else kube_pod_cidr }}
+  serviceSubnet: {{ argocd_service_cidr if inventory_hostname in groups['argocd'] else kube_service_cidr }}
+---
+apiVersion: kubelet.config.k8s.io/v1beta1
+kind: KubeletConfiguration
+cgroupDriver: systemd

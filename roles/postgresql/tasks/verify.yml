@@ -1,0 +1,7 @@
+---
+- name: Run a local SQL query as the postgres system user
+  ansible.builtin.command: >-
+    runuser -u postgres -- psql --no-psqlrc --no-password
+    --host=/var/run/postgresql --dbname=postgres --set=ON_ERROR_STOP=1
+    --command='SELECT 1'
+  changed_when: false

@@ -1,0 +1,134 @@
+---
+- name: Prepare Harbor directories
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    mode: "{{ item.mode }}"
+  loop:
+    - {path: /opt/orderly, mode: "0755"}
+    - {path: /etc/orderly-harbor/pki, mode: "0700"}
+    - {path: "{{ harbor_data_dir }}", mode: "0750"}
+- name: Generate Harbor lab CA
+  ansible.builtin.command:
+    argv: [openssl, req, -x509, -newkey, "rsa:4096", -nodes, -sha256, -days, "3650", -subj, /CN=Orderly-Harbor-CA, -addext, "basicConstraints=critical,CA:TRUE", -addext, "keyUsage=critical,keyCertSign,cRLSign", -keyout, ca.key, -out, ca.crt]
+    chdir: /etc/orderly-harbor/pki
+    creates: /etc/orderly-harbor/pki/ca.crt
+  no_log: true
+- name: Generate server CSR
+  ansible.builtin.command:
+    argv: [openssl, req, -new, -newkey, "rsa:2048", -nodes, -subj, "/CN={{ harbor_address }}", -keyout, server.key, -out, server.csr]
+    chdir: /etc/orderly-harbor/pki
+    creates: /etc/orderly-harbor/pki/server.csr
+  no_log: true
+- name: Write TLS certificate extensions
+  ansible.builtin.copy:
+    dest: /etc/orderly-harbor/pki/server.ext
+    content: |
+      basicConstraints=critical,CA:FALSE
+      keyUsage=critical,digitalSignature,keyEncipherment
+      extendedKeyUsage=serverAuth
+      subjectAltName=IP:{{ harbor_address }}
+    mode: "0600"
+- name: Sign Harbor TLS certificate
+  ansible.builtin.command:
+    argv: [openssl, x509, -req, -in, server.csr, -CA, ca.crt, -CAkey, ca.key, -CAcreateserial, -days, "825", -sha256, -extfile, server.ext, -out, server.crt]
+    chdir: /etc/orderly-harbor/pki
+    creates: /etc/orderly-harbor/pki/server.crt
+  no_log: true
+- name: Restrict TLS private keys
+  ansible.builtin.file:
+    path: "/etc/orderly-harbor/pki/{{ item }}"
+    mode: "0600"
+  loop: [ca.key, server.key]
+- name: Read Harbor CA certificate
+  ansible.builtin.slurp:
+    src: /etc/orderly-harbor/pki/ca.crt
+  register: harbor_ca
+- name: Download Harbor online installer
+  ansible.builtin.get_url:
+    url: "https://github.com/goharbor/harbor/releases/download/{{ harbor_version }}/harbor-online-installer-{{ harbor_version }}.tgz"
+    dest: "/opt/orderly/harbor-{{ harbor_version }}.tgz"
+    checksum: "{{ ('sha256:' ~ harbor_installer_sha256) if harbor_installer_sha256 | length > 0 else omit }}"
+    mode: "0644"
+- name: Extract Harbor installer
+  ansible.builtin.unarchive:
+    src: "/opt/orderly/harbor-{{ harbor_version }}.tgz"
+    dest: /opt/orderly
+    remote_src: true
+    creates: /opt/orderly/harbor/harbor.yml.tmpl
+- name: Guard against unsupported installer upgrade
+  ansible.builtin.stat:
+    path: /opt/orderly/harbor/.installed-version
+  register: harbor_marker
+- name: Read installed version
+  ansible.builtin.slurp:
+    src: /opt/orderly/harbor/.installed-version
+  register: installed_harbor_version
+  when: harbor_marker.stat.exists
+- name: Require documented migration for version change
+  ansible.builtin.assert:
+    that: (installed_harbor_version.content | b64decode | trim) == harbor_version
+  when: harbor_marker.stat.exists
+- name: Load vendor Harbor template
+  ansible.builtin.slurp:
+    src: /opt/orderly/harbor/harbor.yml.tmpl
+  register: harbor_vendor_config
+- name: Render Harbor configuration preserving vendor defaults
+  ansible.builtin.copy:
+    content: "{{ (harbor_vendor_config.content | b64decode | from_yaml | combine(harbor_overrides, recursive=true)) | to_nice_yaml(indent=2) }}"
+    dest: /opt/orderly/harbor/harbor.yml
+    mode: "0600"
+  vars:
+    harbor_overrides:
+      hostname: "{{ harbor_address }}"
+      https:
+        port: 443
+        certificate: /etc/orderly-harbor/pki/server.crt
+        private_key: /etc/orderly-harbor/pki/server.key
+      harbor_admin_password: "{{ vault_harbor_admin_password }}"
+      database:
+        password: "{{ vault_harbor_db_password }}"
+      data_volume: "{{ harbor_data_dir }}"
+      jobservice:
+        max_job_workers: 3
+  register: harbor_config
+  no_log: true
+- name: Install Harbor (first install only)
+  ansible.builtin.command: ./install.sh
+  args:
+    chdir: /opt/orderly/harbor
+  when: not harbor_marker.stat.exists
+  no_log: true
+- name: Reconfigure Harbor when settings change
+  ansible.builtin.shell: ./prepare && docker compose up -d
+  args:
+    chdir: /opt/orderly/harbor
+  when: harbor_marker.stat.exists and harbor_config.changed
+  no_log: true
+- name: Start existing Harbor containers
+  ansible.builtin.command: docker compose up -d
+  args:
+    chdir: /opt/orderly/harbor
+  changed_when: false
+- name: Trust Harbor CA on registry host
+  ansible.builtin.copy:
+    content: "{{ harbor_ca.content | b64decode }}"
+    dest: /usr/local/share/ca-certificates/orderly-harbor.crt
+    mode: "0644"
+  register: harbor_ca_installed
+- name: Update system CA bundle
+  ansible.builtin.command: update-ca-certificates
+  when: harbor_ca_installed.changed
+- name: Wait for Harbor health
+  ansible.builtin.uri:
+    url: "https://{{ harbor_address }}/api/v2.0/health"
+    return_content: true
+  register: harbor_health
+  until: harbor_health.status == 200 and (harbor_health.json.status | default('')) == 'healthy'
+  retries: 40
+  delay: 15
+- name: Record successful version
+  ansible.builtin.copy:
+    dest: /opt/orderly/harbor/.installed-version
+    content: "{{ harbor_version }}\n"
+    mode: "0644"

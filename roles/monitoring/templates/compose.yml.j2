@@ -1,0 +1,35 @@
+services:
+  prometheus:
+    image: {{ prometheus_image }}
+    restart: unless-stopped
+    user: "65534:65534"
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time={{ prometheus_retention_time }}
+      - --storage.tsdb.retention.size={{ prometheus_retention_size }}
+      - --web.enable-lifecycle
+    ports:
+      - "{{ monitoring_bind_address }}:9090:9090"
+    volumes:
+      - ./prometheus:/etc/prometheus:ro
+      - prometheus_data:/prometheus
+    mem_limit: 1500m
+  grafana:
+    image: {{ grafana_image }}
+    restart: unless-stopped
+    user: "472:472"
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/credentials/admin-password
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    ports:
+      - "{{ monitoring_bind_address }}:3000:3000"
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/admin-password:/run/credentials/admin-password:ro
+    mem_limit: 768m
+volumes:
+  prometheus_data:
+  grafana_data:

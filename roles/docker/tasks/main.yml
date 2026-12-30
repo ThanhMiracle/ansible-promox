@@ -1,0 +1,21 @@
+---
+- name: Install Docker packages from Ubuntu
+  ansible.builtin.apt:
+    name: [docker.io, docker-compose-v2]
+    state: present
+    update_cache: true
+- name: Configure Docker log rotation
+  ansible.builtin.copy:
+    dest: /etc/docker/daemon.json
+    content: |
+      {"log-driver":"json-file","log-opts":{"max-size":"20m","max-file":"3"}}
+    mode: "0644"
+    force: false
+- name: Start Docker
+  ansible.builtin.systemd:
+    name: docker
+    state: started
+    enabled: true
+- name: Check Compose plugin
+  ansible.builtin.command: docker compose version
+  changed_when: false

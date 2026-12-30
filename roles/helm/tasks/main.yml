@@ -1,0 +1,30 @@
+---
+- name: Check Helm version
+  ansible.builtin.command: helm version --short
+  register: installed_helm
+  failed_when: false
+  changed_when: false
+- name: Install pinned Helm binary
+  when: installed_helm.rc != 0 or not installed_helm.stdout.startswith(helm_version)
+  block:
+    - name: Download verified Helm
+      ansible.builtin.get_url:
+        url: "https://get.helm.sh/helm-{{ helm_version }}-linux-amd64.tar.gz"
+        dest: "/tmp/helm-{{ helm_version }}-linux-amd64.tar.gz"
+        checksum: "sha256:https://get.helm.sh/helm-{{ helm_version }}-linux-amd64.tar.gz.sha256sum"
+        mode: "0644"
+    - name: Extract Helm
+      ansible.builtin.unarchive:
+        src: "/tmp/helm-{{ helm_version }}-linux-amd64.tar.gz"
+        dest: /tmp
+        remote_src: true
+    - name: Copy Helm binary
+      ansible.builtin.copy:
+        src: /tmp/linux-amd64/helm
+        dest: /usr/local/bin/helm
+        mode: "0755"
+        remote_src: true
+- name: Install Python YAML for Helm module
+  ansible.builtin.apt:
+    name: python3-yaml
+    state: present
