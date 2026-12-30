@@ -1,0 +1,19 @@
+---
+- name: Install Redis from Ubuntu packages
+  ansible.builtin.apt:
+    name: redis-server
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+    lock_timeout: 300
+  register: redis_packages
+
+- name: Enable and start Redis
+  ansible.builtin.systemd_service:
+    name: redis-server
+    enabled: true
+    state: started
+  when: not ansible_check_mode or not redis_packages.changed
+
+- name: Verify the Redis installation
+  ansible.builtin.import_tasks: verify.yml

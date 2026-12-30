@@ -16,15 +16,13 @@
     - name: Validate exact topology
       ansible.builtin.assert:
         that:
-          - groups['control_plane'] | length == 2
+          - groups['control_plane'] | length in [2, 3]
           - groups['worker'] | length == 2
-          - groups['etcd'] | length == 3
           - groups['argocd'] | length == 1
           - groups['harbor'] | length == 1
           - groups['monitoring'] | length == 1
           - groups['storage'] | length == 1
-          - groups['control_plane'] | difference(groups['etcd']) | length == 0
-          - groups['storage'] | difference(groups['etcd']) | length == 0
+          - groups['etcd'] | sort == (groups['control_plane'] + groups['storage']) | sort
           - groups['argocd'] | intersect(groups['kubernetes']) | length == 0
           - groups['monitoring'] | intersect(groups['kubernetes']) | length == 0
           - kube_api_vip not in (groups['all'] | map('extract', hostvars, 'ansible_host') | list)

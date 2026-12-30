@@ -1,0 +1,8 @@
+---
+- name: Install standalone Redis
+  hosts: redis
+  become: true
+  gather_facts: false
+  any_errors_fatal: true
+  roles:
+    - redis

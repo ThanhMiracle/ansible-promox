@@ -1,29 +1,40 @@
 ---
+- name: Inspect etcd membership before changing the application cluster
+  hosts: control_plane[0]
+  become: true
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - name: Check current etcd membership against the inventory
+      ansible.builtin.import_role:
+        name: etcd
+        tasks_from: inspect.yml
 - name: Prepare application cluster nodes (NOT Argo CD or monitoring)
   hosts: kubernetes
   become: true
   any_errors_fatal: true
   roles:
     - kube_node
-- name: Configure the redundant API load balancer
-  hosts: control_plane
-  become: true
-  any_errors_fatal: true
-  roles:
-    - api_lb
 - name: Create the external etcd CA and TLS certificates
   hosts: control_plane[0]
   become: true
   any_errors_fatal: true
   roles:
     - etcd_pki
-- name: Start the three etcd members
+- name: Start and verify the external etcd members
   hosts: etcd
   become: true
   any_errors_fatal: true
   roles:
     - etcd
-- name: Install etcd client credentials on the two masters
+- name: Configure the redundant API load balancer
+  hosts: control_plane
+  become: true
+  serial: 1
+  any_errors_fatal: true
+  roles:
+    - api_lb
+- name: Install etcd client credentials on the masters
   hosts: control_plane
   become: true
   any_errors_fatal: true
@@ -72,10 +83,13 @@
       ansible.builtin.command: kubeadm init phase upload-certs --config /etc/kubernetes/orderly-kubeadm.yml --upload-certs
       register: cert_upload
       no_log: true
-      when: not hostvars[groups['control_plane'][1]].kube_joined.stat.exists
-- name: Join second control plane
-  hosts: control_plane[1]
+      when: >-
+        groups['control_plane'][1:] | map('extract', hostvars, 'kube_joined')
+        | map(attribute='stat.exists') | select('equalto', false) | list | length > 0
+- name: Join additional control-plane nodes
+  hosts: 'control_plane:!control_plane[0]'
   become: true
+  serial: 1
   any_errors_fatal: true
   tasks:
     - name: Join with temporary control-plane certificate key
@@ -99,7 +113,7 @@
         --node-name {{ inventory_hostname }} --cri-socket {{ kube_cri_socket }}
       when: not kube_joined.stat.exists
       no_log: true
-- name: Wait until the four main nodes become Ready
+- name: Wait until all main cluster nodes become Ready
   hosts: control_plane[0]
   become: true
   any_errors_fatal: true
@@ -156,4 +170,40 @@
             mode: '0600'
           delegate_to: localhost
           become: false
+          no_log: true
+
+- name: Configure kubectl for the SSH user on the main control-plane nodes
+  hosts: control_plane
+  become: true
+  gather_facts: false
+  any_errors_fatal: true
+  tags:
+    - kubectl_config
+  tasks:
+    - name: Look up the SSH user's home directory and primary group
+      ansible.builtin.getent:
+        database: passwd
+        key: "{{ ansible_user }}"
+
+    - name: Set up the default user kubeconfig
+      vars:
+        kubectl_user_home: "{{ ansible_facts.getent_passwd[ansible_user][4] }}"
+        kubectl_user_group: "{{ ansible_facts.getent_passwd[ansible_user][2] }}"
+      block:
+        - name: Create the user's kubeconfig directory
+          ansible.builtin.file:
+            path: "{{ kubectl_user_home }}/.kube"
+            state: directory
+            owner: "{{ ansible_user }}"
+            group: "{{ kubectl_user_group }}"
+            mode: '0700'
+        - name: Install the user's kubeconfig if absent
+          ansible.builtin.copy:
+            src: /etc/kubernetes/admin.conf
+            dest: "{{ kubectl_user_home }}/.kube/config"
+            remote_src: true
+            force: false
+            owner: "{{ ansible_user }}"
+            group: "{{ kubectl_user_group }}"
+            mode: '0600'
           no_log: true

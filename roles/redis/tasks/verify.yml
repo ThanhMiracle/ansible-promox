@@ -1,0 +1,7 @@
+---
+- name: Verify Redis responds to PING on loopback
+  ansible.builtin.command: redis-cli --raw -h 127.0.0.1 ping
+  register: redis_ping
+  changed_when: false
+  failed_when: redis_ping.rc != 0 or redis_ping.stdout != 'PONG'
+  when: not ansible_check_mode

@@ -26,6 +26,13 @@ etcd_download_base: https://github.com/etcd-io/etcd/releases/download
 etcd_pki_root: /root/orderly-etcd-pki
 etcd_data_dir: /var/lib/etcd
 etcd_cluster_token: orderly-lab-etcd
+etcd_inventory_peer_urls: >-
+  {{ groups['etcd'] | map('extract', hostvars, 'ansible_host')
+     | map('regex_replace', '^', 'https://') | map('regex_replace', '$', ':2380') | list }}
+etcd_local_ctl: >-
+  /usr/local/bin/etcdctl --endpoints=https://127.0.0.1:2379
+  --cacert=/etc/etcd/pki/ca.crt --cert=/etc/etcd/pki/member.crt --key=/etc/etcd/pki/member.key
+  --dial-timeout=3s --command-timeout=10s
 helm_version: v3.19.0
 cilium_chart_version: "1.20.6"
 nfs_csi_chart_version: "4.12.1"

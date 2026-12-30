@@ -1,0 +1,31 @@
+---
+- name: Check whether Kubernetes has already been initialized
+  ansible.builtin.stat:
+    path: /etc/kubernetes/admin.conf
+  register: etcd_kubernetes_initialized
+
+- name: Plan changes to the running etcd cluster
+  when: etcd_kubernetes_initialized.stat.exists and not ansible_check_mode
+  block:
+    - name: Read the current etcd members
+      ansible.builtin.command: "{{ etcd_local_ctl }} member list -w json"
+      register: etcd_current_members
+      changed_when: false
+
+    - name: Compare live and inventory etcd peer addresses
+      vars:
+        etcd_live_peer_urls: "{{ (etcd_current_members.stdout | from_json).members | map(attribute='peerURLs') | flatten }}"
+      block:
+        - name: Check that the inventory preserves existing peers and adds at most one
+          ansible.builtin.assert:
+            that:
+              - etcd_live_peer_urls | difference(etcd_inventory_peer_urls) | length == 0
+              - etcd_inventory_peer_urls | difference(etcd_live_peer_urls) | length <= 1
+            fail_msg: "The etcd inventory must match the live peers or add one peer. See docs/operations.md."
+
+        - name: Identify the etcd member to enroll
+          vars:
+            etcd_missing_peer_urls: "{{ etcd_inventory_peer_urls | difference(etcd_live_peer_urls) }}"
+          ansible.builtin.set_fact:
+            etcd_member_to_add: "{{ groups['etcd'][etcd_inventory_peer_urls.index(etcd_missing_peer_urls[0])] }}"
+          when: etcd_missing_peer_urls | length == 1

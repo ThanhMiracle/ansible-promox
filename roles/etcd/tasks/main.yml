@@ -68,6 +68,35 @@
     dest: /etc/systemd/system/etcd.service
     mode: "0644"
   register: etcd_service_config
+- name: Enroll the new etcd peer in the running cluster
+  when: hostvars[kube_bootstrap_host].etcd_member_to_add is defined
+  run_once: true
+  vars:
+    # Ansible resolves delegate_to before evaluating the skip condition.
+    etcd_new_member: "{{ hostvars[kube_bootstrap_host].etcd_member_to_add | default(kube_bootstrap_host) }}"
+  block:
+    - name: Check the new etcd peer for existing data
+      ansible.builtin.stat:
+        path: "{{ etcd_data_dir }}/member"
+      delegate_to: "{{ etcd_new_member }}"
+      register: etcd_new_member_data
+
+    - name: Verify the new peer can join with an empty data directory
+      ansible.builtin.assert:
+        that: not etcd_new_member_data.stat.exists
+        fail_msg: "{{ etcd_new_member }} already has etcd member data. Review its state before enrolling it."
+
+    - name: Check that the current etcd members are healthy before expansion
+      ansible.builtin.command: "{{ etcd_local_ctl }} endpoint health --cluster"
+      delegate_to: "{{ kube_bootstrap_host }}"
+      changed_when: false
+
+    - name: Add the peer as a learner
+      ansible.builtin.command: >-
+        {{ etcd_local_ctl }} member add {{ etcd_new_member }}
+        --peer-urls=https://{{ hostvars[etcd_new_member].ansible_host }}:2380 --learner
+      delegate_to: "{{ kube_bootstrap_host }}"
+
 - name: Start etcd without waiting for peers until all hosts start
   ansible.builtin.systemd:
     name: etcd
@@ -77,3 +106,25 @@
 - name: Confirm service remains running
   ansible.builtin.command: systemctl is-active etcd
   changed_when: false
+
+- name: Promote learners after they catch up to the voting members
+  when:
+    - hostvars[kube_bootstrap_host].etcd_kubernetes_initialized.stat.exists | default(false)
+    - not ansible_check_mode
+  run_once: true
+  delegate_to: "{{ kube_bootstrap_host }}"
+  block:
+    - name: Discover etcd learners after startup
+      ansible.builtin.command: "{{ etcd_local_ctl }} member list -w json"
+      register: etcd_members_after_start
+      changed_when: false
+
+    - name: Promote each learner once it has caught up
+      ansible.builtin.command: "{{ etcd_local_ctl }} member promote {{ '%x' | format(item.ID) }}"
+      loop: "{{ (etcd_members_after_start.stdout | from_json).members | selectattr('isLearner', 'defined') | selectattr('isLearner') | list }}"
+      loop_control:
+        label: "{{ item.peerURLs[0] }}"
+      register: etcd_promote_result
+      until: etcd_promote_result.rc == 0
+      retries: 30
+      delay: 5

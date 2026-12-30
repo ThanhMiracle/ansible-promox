@@ -7,4 +7,5 @@
 - import_playbook: playbooks/50-argocd.yml
 - import_playbook: playbooks/60-monitoring.yml
 - import_playbook: playbooks/70-postgresql.yml
+- import_playbook: playbooks/80-redis.yml
 - import_playbook: playbooks/90-verify.yml

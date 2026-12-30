@@ -15,7 +15,7 @@
       ansible.builtin.command: 'kubectl --kubeconfig=/etc/kubernetes/admin.conf get nodes -o json'
       register: nodes_json
       changed_when: false
-    - name: Assert main cluster contains only its four nodes
+    - name: Assert main cluster membership matches the inventory
       ansible.builtin.assert:
         that:
           - (nodes_json.stdout | from_json)['items'] | map(attribute='metadata.name') | list | sort == groups['kubernetes'] | sort
@@ -91,4 +91,12 @@
     - name: Verify PostgreSQL accepts local SQL connections
       ansible.builtin.import_role:
         name: postgresql
+        tasks_from: verify.yml
+- name: Verify standalone Redis
+  hosts: redis
+  gather_facts: false
+  tasks:
+    - name: Verify Redis accepts local client connections
+      ansible.builtin.import_role:
+        name: redis
         tasks_from: verify.yml

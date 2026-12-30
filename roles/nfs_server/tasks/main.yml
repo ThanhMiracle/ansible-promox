@@ -11,7 +11,14 @@
     owner: nobody
     group: nogroup
     mode: "0777"
-- name: Restrict NFS export to four application K8s hosts
+- name: Create the NFS exports configuration directory
+  ansible.builtin.file:
+    path: /etc/exports.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+- name: Restrict NFS export to the application Kubernetes nodes
   ansible.builtin.copy:
     dest: /etc/exports.d/orderly.exports
     content: |

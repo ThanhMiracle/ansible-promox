@@ -7,28 +7,42 @@ Use your existing Proxmox/cloud firewall (this repo does not flush or replace fi
 | Protocol / port | Source → destination | Purpose |
 |---|---|---|
 | TCP 22 | laptop → each VM | Ansible and SSH tunnels |
-| IP protocol 112 | master-01 ↔ master-02 | Keepalived unicast VRRP |
+| IP protocol 112 | all three masters ↔ each other | Keepalived unicast VRRP |
 | TCP 8443 | K8s nodes, admin, Argo, monitoring → VIP | Highly available workload API |
-| TCP 6443 | master peers, control plane, monitoring → both masters | API backend / API metrics |
-| TCP 2379 | two masters → all three etcd machines | Mutual TLS etcd client |
-| TCP 2380 | exactly three etcd members | Mutual TLS etcd peer |
+| TCP 6443 | master peers, control plane, monitoring → all three masters | API backend / API metrics |
+| TCP 2379 | all three masters → all four etcd members | Mutual TLS etcd client |
+| TCP 2380 | all four etcd members ↔ each other | Mutual TLS etcd peer |
 | TCP 10250 | main control plane → all main nodes | Kubelet API |
 | UDP 8472 | all main K8s nodes ↔ each other | Cilium VXLAN |
 | TCP 4240 | main K8s nodes ↔ each other | Cilium health |
-| TCP 2049 | all 4 main K8s VMs → storage-01 | NFSv4.1 |
+| TCP 2049 | all five main K8s VMs → storage-01 | NFSv4.1 |
 | TCP 443 | K8s VM / authorized clients → Harbor | HTTPS registry |
 | TCP 9100 | monitoring-01 → all inventory VMs | Host metrics exporter (unauthenticated, restrict access) |
 | TCP 80/443 | trusted app clients → VIP | Application HAProxy frontend |
-| TCP 30080/30443 | both masters → main worker VMs | App ingress NodePorts |
+| TCP 30080/30443 | all three masters → main worker VMs | App ingress NodePorts |
 
-Kubernetes uses additional component/health and cluster-internal traffic. Permit trusted bidirectional traffic between the four workload Kubernetes VMs for this lab and keep separate-cluster traffic scoped. Management Kubernetes node is independent; it needs its own local cluster networking and only remote API reachability to the workload cluster.
-Allow DNS/NTP and outbound HTTPS to APT/release/chart/image sources. Do not expose 3000/9090 or Argo's internal services: use tunnels. NFS is root-squashed and restricted to the four K8s nodes, but shared 0777 subdirectory permissions are a lab tradeoff. Configure per-workload permissions and encryption for sensitive data.
+Kubernetes uses additional component and cluster-internal traffic. Permit trusted bidirectional traffic between the five workload Kubernetes VMs. The management Kubernetes node needs its own local cluster networking and remote API reachability to the workload cluster.
+Allow DNS/NTP and outbound HTTPS to APT, release, chart, and image sources. Use tunnels for ports 3000 and 9090 and for Argo's internal services. NFS is root-squashed and restricted to the five workload Kubernetes nodes. Configure per-workload permissions and encryption for sensitive data.
+
+## Add the third master to an existing lab
+
+Confirm that `k8s-master-03` is reachable at `192.168.1.111` and trust its SSH host key after comparing the fingerprint from the VM console. Verify the existing etcd members are healthy and save and verify an etcd snapshot using the backup procedure below. Then run the stages from `orderly-ansible`.
+
+```bash
+make common
+make kubernetes
+make storage
+make monitoring
+make verify
+```
+
+The Kubernetes stage enrolls the new etcd peer as a learner, starts it with the existing cluster configuration, and promotes it after it catches up. It then joins the new master to Kubernetes and configures its default kubeconfig. Storage and monitoring pick up the additional node when those stages run. [etcd runtime reconfiguration](https://etcd.io/docs/v3.6/op-guide/runtime-configuration/)
 
 ## Verify and troubleshoot
 
 ```bash
 make verify
-# On both masters
+# On each master
 sudo systemctl status haproxy keepalived etcd --no-pager
 sudo ip -br address
 sudo haproxy -c -f /etc/haproxy/haproxy.cfg
@@ -39,7 +53,7 @@ sudo kubectl --kubeconfig=/etc/kubernetes/admin.conf get --raw=/readyz
 sudo kubectl --kubeconfig=/etc/kubernetes/admin.conf get events -A --sort-by=.lastTimestamp
 sudo journalctl -u kubelet -n 100 --no-pager
 # Check external etcd members from a healthy master
-sudo etcdctl --endpoints=https://192.168.1.101:2379,https://192.168.1.102:2379,https://192.168.1.106:2379 --cacert=/etc/kubernetes/pki/etcd/ca.crt --cert=/etc/kubernetes/pki/apiserver-etcd-client.crt --key=/etc/kubernetes/pki/apiserver-etcd-client.key endpoint status --write-out=table
+sudo etcdctl --endpoints=https://192.168.1.101:2379 --cacert=/etc/kubernetes/pki/etcd/ca.crt --cert=/etc/kubernetes/pki/apiserver-etcd-client.crt --key=/etc/kubernetes/pki/apiserver-etcd-client.key endpoint status --cluster --write-out=table
 # On storage-01
 sudo exportfs -v
 # On harbor-01
@@ -53,11 +67,11 @@ If kubeadm partially initialized a node, diagnose containerd/kubelet logs and ex
 ## Controlled API VIP failover test
 
 1. From laptop, verify current context points to the workload cluster and use `KUBECONFIG=artifacts/main.kubeconfig kubectl get nodes`.
-2. Confirm all three etcd members are healthy and both masters are Ready. Identify the existing VIP owner with `ip -br addr` on each master.
+2. Confirm all four etcd members are healthy and all three masters are Ready. Identify the existing VIP owner with `ip -br addr` on each master.
 3. Start repeated readiness checks in a terminal:
    `while true; do date; KUBECONFIG=artifacts/main.kubeconfig kubectl --request-timeout=5s get --raw=/readyz; sleep 2; done`
-4. On the current owner only, run `sudo systemctl stop keepalived`. Confirm that VIP appears on the other master and readiness recovers. Restore with `sudo systemctl start keepalived`.
-5. For a more meaningful VM crash simulation, only after all three etcd members are again healthy, stop one master VM through Proxmox, observe API readiness and surviving nodes, then restart it. Validate etcd, VIP ownership and pods again. Do not stop two etcd members. A short reconnection is possible — never promise zero downtime.
+4. On the current owner only, run `sudo systemctl stop keepalived`. Confirm that the VIP appears on another master and readiness recovers. Restore with `sudo systemctl start keepalived`.
+5. Once all four etcd members are healthy again, stop one master VM through Proxmox to test a VM failure. Observe API readiness and surviving nodes, then restart it. Verify etcd, VIP ownership, and pods again before testing another VM. A short reconnection is possible.
 6. Application failover requires replicas across workers, suitable anti-affinity, readiness probes, and healthy Ingress pods. Two workers alone don't guarantee that your six service workloads are redundant.
 
 ## Backups

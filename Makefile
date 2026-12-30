@@ -3,14 +3,14 @@ INVENTORY ?= inventories/lab/hosts.ini
 ANSIBLE_ARGS ?= --ask-vault-pass
 RUN = ansible-playbook -i $(INVENTORY)
 .DEFAULT_GOAL := help
-.PHONY: help deps inventory ping check preflight common harbor kubernetes storage argocd monitoring postgresql verify install
+.PHONY: help deps inventory ping check preflight common harbor kubernetes storage argocd monitoring postgresql redis verify install
 help:
 	@echo 'make deps        Install Ansible Galaxy collection (activate your venv first)'
 	@echo 'make inventory   Print inventory tree'
 	@echo 'make ping        Test SSH connectivity'
 	@echo 'make check       Ansible syntax check'
 	@echo 'make install     Install all inventory VMs in dependency order'
-	@echo 'Stages: preflight common harbor kubernetes storage argocd monitoring postgresql verify'
+	@echo 'Available stages are preflight common harbor kubernetes storage argocd monitoring postgresql redis verify'
 deps:
 	ansible-galaxy collection install -r requirements.yml
 inventory:
@@ -35,6 +35,8 @@ monitoring:
 	$(RUN) playbooks/60-monitoring.yml $(ANSIBLE_ARGS)
 postgresql:
 	$(RUN) playbooks/70-postgresql.yml $(ANSIBLE_ARGS)
+redis:
+	$(RUN) playbooks/80-redis.yml $(ANSIBLE_ARGS)
 verify:
 	$(RUN) playbooks/90-verify.yml $(ANSIBLE_ARGS)
 install:
