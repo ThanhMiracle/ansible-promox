@@ -1,0 +1,47 @@
+---
+- name: Prepare the Jenkins Compose directory
+  ansible.builtin.file:
+    path: /opt/orderly-jenkins
+    state: directory
+    mode: "0755"
+
+- name: Configure the Jenkins controller
+  ansible.builtin.template:
+    src: compose.yml.j2
+    dest: /opt/orderly-jenkins/compose.yml
+    mode: "0644"
+
+- name: Start Jenkins with persistent storage
+  community.docker.docker_compose_v2:
+    project_src: /opt/orderly-jenkins
+    state: present
+  when: not ansible_check_mode
+
+- name: Check Jenkins before retiring the old services
+  ansible.builtin.import_tasks: verify.yml
+
+- name: Look for the previous monitoring deployment
+  ansible.builtin.stat:
+    path: /opt/orderly-monitoring/compose.yml
+  register: jenkins_legacy_compose
+
+- name: Retire Prometheus and Grafana
+  when: jenkins_legacy_compose.stat.exists
+  block:
+    - name: Remove the old Compose services and keep their data volumes
+      community.docker.docker_compose_v2:
+        project_src: /opt/orderly-monitoring
+        state: absent
+        remove_volumes: false
+
+    - name: Remove the old credentials and managed configuration
+      ansible.builtin.file:
+        path: "/opt/orderly-monitoring/{{ item }}"
+        state: absent
+      loop:
+        - prometheus/kube.token
+        - prometheus/kube-ca.crt
+        - prometheus/prometheus.yml
+        - grafana/admin-password
+        - grafana/provisioning/datasources/prometheus.yml
+        - compose.yml

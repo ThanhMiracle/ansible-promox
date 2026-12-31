@@ -27,7 +27,7 @@ expected = {
     "harbor": {"harbor-01": "192.168.1.105"},
     "storage": {"storage-01": "192.168.1.106"},
     "argocd": {"argocd-01": "192.168.1.107"},
-    "monitoring": {"monitoring-01": "192.168.1.108"},
+    "jenkins": {"jenkins-01": "192.168.1.108"},
     "postgresql": {"postgresql-01": "192.168.1.109"},
     "redis": {"redis-01": "192.168.1.110"},
 }

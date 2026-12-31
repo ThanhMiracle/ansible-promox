@@ -7,6 +7,18 @@
     - kube_node
     - helm
     - kube_init
+- name: Configure read-only kubectl access on the management node
+  hosts: argocd
+  become: true
+  gather_facts: false
+  any_errors_fatal: true
+  tags:
+    - kubectl_config
+  tasks:
+    - name: Set up the SSH user's management-cluster kubeconfig
+      ansible.builtin.import_role:
+        name: argocd
+        tasks_from: kubectl.yml
 - name: Authorize Argo CD on the application cluster
   hosts: control_plane[0]
   become: true

@@ -62,27 +62,15 @@
         url: "https://{{ harbor_address }}/api/v2.0/health"
       register: harbor_status
       failed_when: harbor_status.status != 200 or harbor_status.json.status != 'healthy'
-- name: Verify external monitoring
-  hosts: monitoring
+- name: Verify Jenkins
+  hosts: jenkins
   become: true
   gather_facts: false
   tasks:
-    - name: Wait for Prometheus to scrape all expected targets
-      ansible.builtin.uri:
-        url: "http://{{ monitoring_bind_address }}:9090/api/v1/targets?state=active"
-        return_content: true
-      register: targets
-      until: >-
-        (targets.json.data.activeTargets | default([]) | selectattr('health', 'equalto', 'up') | list | length)
-        >= (groups['all'] | length) + (groups['control_plane'] | length) + 2
-      retries: 12
-      delay: 10
-    - name: Show target health without credentials
-      ansible.builtin.debug:
-        msg: "{{ targets.json.data.activeTargets | map(attribute='scrapeUrl') | list }}"
-    - name: Check Grafana health
-      ansible.builtin.uri:
-        url: "http://{{ monitoring_bind_address }}:3000/api/health"
+    - name: Check the Jenkins login endpoint
+      ansible.builtin.import_role:
+        name: jenkins
+        tasks_from: verify.yml
 - name: Verify standalone PostgreSQL
   hosts: postgresql
   become: true

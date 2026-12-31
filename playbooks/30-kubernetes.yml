@@ -9,7 +9,7 @@
       ansible.builtin.import_role:
         name: etcd
         tasks_from: inspect.yml
-- name: Prepare application cluster nodes (NOT Argo CD or monitoring)
+- name: Prepare workload Kubernetes nodes
   hosts: kubernetes
   become: true
   any_errors_fatal: true

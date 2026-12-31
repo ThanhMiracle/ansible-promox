@@ -1,0 +1,76 @@
+---
+- name: Look up the SSH user's home directory and primary group
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ ansible_user }}"
+
+- name: Configure read-only access to the management cluster
+  vars:
+    argocd_node_reader: "orderly-argocd-node-reader-{{ ansible_user }}"
+    argocd_kube_home: "{{ ansible_facts.getent_passwd[ansible_user][4] }}/.kube"
+    argocd_kube_group: "{{ ansible_facts.getent_passwd[ansible_user][2] }}"
+  block:
+    - name: Grant read access to nodes, pods, and namespaces
+      ansible.builtin.command: kubectl --kubeconfig=/etc/kubernetes/admin.conf apply -f -
+      args:
+        stdin: |
+          apiVersion: rbac.authorization.k8s.io/v1
+          kind: ClusterRole
+          metadata:
+            name: orderly-argocd-node-reader
+          rules:
+            - apiGroups: [""]
+              resources: ["nodes", "pods", "namespaces"]
+              verbs: ["get", "list", "watch"]
+          ---
+          apiVersion: rbac.authorization.k8s.io/v1
+          kind: ClusterRoleBinding
+          metadata:
+            name: {{ argocd_node_reader }}
+          roleRef:
+            apiGroup: rbac.authorization.k8s.io
+            kind: ClusterRole
+            name: orderly-argocd-node-reader
+          subjects:
+            - apiGroup: rbac.authorization.k8s.io
+              kind: User
+              name: {{ argocd_node_reader }}
+      register: argocd_node_reader_rbac
+      changed_when: "' created' in argocd_node_reader_rbac.stdout or ' configured' in argocd_node_reader_rbac.stdout"
+      when: not ansible_check_mode
+
+    - name: Check for a default user kubeconfig
+      ansible.builtin.stat:
+        path: "{{ argocd_kube_home }}/config"
+        get_checksum: false
+        get_mime: false
+      register: argocd_user_kubeconfig
+
+    - name: Create a node-reader kubeconfig if absent
+      when: not argocd_user_kubeconfig.stat.exists and not ansible_check_mode
+      block:
+        - name: Create the user's kubeconfig directory
+          ansible.builtin.file:
+            path: "{{ argocd_kube_home }}"
+            state: directory
+            owner: "{{ ansible_user }}"
+            group: "{{ argocd_kube_group }}"
+            mode: '0700'
+
+        - name: Issue a kubeconfig for the node-reader identity
+          ansible.builtin.command: >-
+            kubeadm kubeconfig user --config /etc/kubernetes/orderly-kubeadm.yml
+            --client-name={{ argocd_node_reader }}
+          register: argocd_reader_config
+          changed_when: false
+          no_log: true
+
+        - name: Install the default node-reader kubeconfig
+          ansible.builtin.copy:
+            content: "{{ argocd_reader_config.stdout }}\n"
+            dest: "{{ argocd_kube_home }}/config"
+            owner: "{{ ansible_user }}"
+            group: "{{ argocd_kube_group }}"
+            mode: '0600'
+            force: false
+          no_log: true

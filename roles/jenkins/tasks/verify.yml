@@ -1,0 +1,11 @@
+---
+- name: Wait for Jenkins to serve the login page
+  ansible.builtin.uri:
+    url: "http://{{ jenkins_bind_address }}:{{ jenkins_http_port }}/login"
+    use_proxy: false
+    status_code: 200
+  register: jenkins_login
+  until: jenkins_login.status == 200 and jenkins_login.x_jenkins is defined
+  retries: 60
+  delay: 5
+  when: not ansible_check_mode

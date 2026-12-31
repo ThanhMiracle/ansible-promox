@@ -1,0 +1,40 @@
+---
+- name: Run the standalone Jenkins controller
+  hosts: jenkins
+  become: true
+  any_errors_fatal: true
+  roles:
+    - docker
+    - jenkins
+
+- name: Retire the old Prometheus access on the workload cluster
+  hosts: control_plane[0]
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Check whether the workload cluster has been initialized
+      ansible.builtin.stat:
+        path: /etc/kubernetes/admin.conf
+      register: workload_config
+
+    - name: Remove only the resources installed for external monitoring
+      when: workload_config.stat.exists
+      block:
+        - name: Revoke the cluster metrics grant and the namespaced credentials
+          ansible.builtin.command: >-
+            kubectl --kubeconfig=/etc/kubernetes/admin.conf
+            --namespace=orderly-observability delete --ignore-not-found -o name
+            clusterrolebinding/orderly-prometheus-api-metrics
+            clusterrole/orderly-prometheus-api-metrics
+            rolebinding/metrics-service-proxy role/metrics-service-proxy
+            secret/prometheus-external-token serviceaccount/prometheus-external
+          register: retired_metrics
+          changed_when: retired_metrics.stdout | length > 0
+
+        - name: Uninstall the old kube-state-metrics release
+          kubernetes.core.helm:
+            name: kube-state-metrics
+            release_namespace: orderly-observability
+            kubeconfig: /etc/kubernetes/admin.conf
+            state: absent
+            wait: true

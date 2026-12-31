@@ -1,0 +1,145 @@
+---
+# Explicit opt-in for dedicated lab VMs. Do not import into site.yml.
+- name: Check application prerequisites before changing listeners
+  hosts: control_plane[0]
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  tasks:
+    - name: Require a random hex password in Ansible Vault
+      ansible.builtin.assert:
+        that:
+          - vault_orderly_redis_password | default('') is match('^[0-9a-f]{64}$')
+        fail_msg: Set vault_orderly_redis_password with openssl rand -hex 32 in vault.yml.
+      no_log: true
+    - name: Check namespace provisioned by the Argo CD stage
+      ansible.builtin.command: kubectl --kubeconfig=/etc/kubernetes/admin.conf get namespace {{ managed_namespace }}
+      changed_when: false
+
+- name: Prepare the dedicated PostgreSQL VM for Orderly
+  hosts: postgresql
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  tasks:
+    - name: Install PostgreSQL module dependencies
+      ansible.builtin.apt:
+        name: [acl, python3-psycopg2]
+        state: present
+    - name: Locate the local cluster and check TLS
+      ansible.builtin.command: psql -XAt -d postgres -c 'SHOW config_file' -c 'SHOW hba_file' -c 'SHOW ssl'
+      become: true
+      become_user: postgres
+      register: pg_settings
+      changed_when: false
+      check_mode: false
+    - name: Require the standard Ubuntu main cluster with TLS enabled
+      ansible.builtin.assert:
+        that:
+          - pg_settings.stdout_lines[0] is match('^/etc/postgresql/[0-9]+/main/postgresql.conf$')
+          - pg_settings.stdout_lines[2] == 'on'
+    - name: Create the database for the one-time init-db.py step
+      community.postgresql.postgresql_db:
+        name: orderly
+        state: present
+      become: true
+      become_user: postgres
+    - name: Allow Orderly roles from worker IPs using SCRAM over TLS
+      ansible.builtin.blockinfile:
+        path: "{{ pg_settings.stdout_lines[1] }}"
+        marker: "# {mark} ORDERLY WORKERS"
+        block: |
+          {% for node in groups['worker'] %}
+          hostssl orderly auth,products,inventory,orders,payments,shipping,notifications {{ hostvars[node].ansible_host }}/32 scram-sha-256
+          {% endfor %}
+      notify: Restart main PostgreSQL cluster
+    - name: Listen on loopback and the VM address
+      ansible.builtin.lineinfile:
+        path: "{{ pg_settings.stdout_lines[0] }}"
+        regexp: '^#?listen_addresses\s*='
+        line: "listen_addresses = 'localhost,{{ ansible_host }}'"
+      notify: Restart main PostgreSQL cluster
+  handlers:
+    - name: Restart main PostgreSQL cluster
+      ansible.builtin.systemd_service:
+        name: "postgresql@{{ pg_settings.stdout_lines[0].split('/')[3] }}-main"
+        state: restarted
+
+- name: Permit authenticated Redis access from the workload workers
+  hosts: redis
+  gather_facts: false
+  become: true
+  any_errors_fatal: true
+  tasks:
+    - name: Prepare the systemd drop-in directory
+      ansible.builtin.file:
+        path: /etc/systemd/system/redis-server.service.d
+        state: directory
+        mode: '0755'
+    - name: Restrict Redis to loopback and workload workers
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/redis-server.service.d/orderly.conf
+        mode: '0644'
+        content: |
+          [Service]
+          IPAddressDeny=any
+          IPAddressAllow=localhost
+          {% for node in groups['worker'] %}
+          IPAddressAllow={{ hostvars[node].ansible_host }}/32
+          {% endfor %}
+      notify: Restart Redis
+    - name: Require authentication before enabling the LAN listener
+      ansible.builtin.lineinfile:
+        path: /etc/redis/redis.conf
+        regexp: '^requirepass\s+'
+        line: "requirepass {{ vault_orderly_redis_password }}"
+        owner: redis
+        group: redis
+        mode: '0640'
+      no_log: true
+      notify: Restart Redis
+    - name: Listen on Redis loopback and the VM address
+      ansible.builtin.lineinfile:
+        path: /etc/redis/redis.conf
+        regexp: '^bind\s+'
+        line: "bind 127.0.0.1 {{ ansible_host }}"
+      notify: Restart Redis
+    - name: Apply configuration before checking authentication
+      ansible.builtin.meta: flush_handlers
+    - name: Verify authenticated PING
+      ansible.builtin.import_role:
+        name: redis
+        tasks_from: verify.yml
+  handlers:
+    - name: Restart Redis
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+        name: redis-server
+        state: restarted
+
+- name: Publish only the Redis client credential to the workload cluster
+  hosts: control_plane[0]
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Check the existing Redis credential
+      ansible.builtin.command: >-
+        kubectl --kubeconfig=/etc/kubernetes/admin.conf -n {{ managed_namespace }}
+        get secret orderly-redis --ignore-not-found -o jsonpath={.data.REDIS_PASSWORD}
+      register: redis_credential
+      changed_when: false
+      no_log: true
+    - name: Apply the Redis Secret outside GitOps
+      when: redis_credential.stdout != (vault_orderly_redis_password | b64encode)
+      changed_when: true
+      ansible.builtin.command: kubectl --kubeconfig=/etc/kubernetes/admin.conf apply --server-side --field-manager=orderly-ansible -f -
+      args:
+        stdin: |
+          apiVersion: v1
+          kind: Secret
+          metadata:
+            name: orderly-redis
+            namespace: {{ managed_namespace }}
+          data:
+            REDIS_PASSWORD: "{{ vault_orderly_redis_password | b64encode }}"
+      no_log: true

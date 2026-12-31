@@ -8,8 +8,8 @@ Use your existing Proxmox/cloud firewall (this repo does not flush or replace fi
 |---|---|---|
 | TCP 22 | laptop → each VM | Ansible and SSH tunnels |
 | IP protocol 112 | all three masters ↔ each other | Keepalived unicast VRRP |
-| TCP 8443 | K8s nodes, admin, Argo, monitoring → VIP | Highly available workload API |
-| TCP 6443 | master peers, control plane, monitoring → all three masters | API backend / API metrics |
+| TCP 8443 | K8s nodes, admin, Argo → VIP | Highly available workload API |
+| TCP 6443 | master peers, control plane → all three masters | API backend |
 | TCP 2379 | all three masters → all four etcd members | Mutual TLS etcd client |
 | TCP 2380 | all four etcd members ↔ each other | Mutual TLS etcd peer |
 | TCP 10250 | main control plane → all main nodes | Kubelet API |
@@ -17,12 +17,12 @@ Use your existing Proxmox/cloud firewall (this repo does not flush or replace fi
 | TCP 4240 | main K8s nodes ↔ each other | Cilium health |
 | TCP 2049 | all five main K8s VMs → storage-01 | NFSv4.1 |
 | TCP 443 | K8s VM / authorized clients → Harbor | HTTPS registry |
-| TCP 9100 | monitoring-01 → all inventory VMs | Host metrics exporter (unauthenticated, restrict access) |
+| TCP 8080 | loopback on jenkins-01 | Jenkins UI via SSH tunnel |
 | TCP 80/443 | trusted app clients → VIP | Application HAProxy frontend |
 | TCP 30080/30443 | all three masters → main worker VMs | App ingress NodePorts |
 
 Kubernetes uses additional component and cluster-internal traffic. Permit trusted bidirectional traffic between the five workload Kubernetes VMs. The management Kubernetes node needs its own local cluster networking and remote API reachability to the workload cluster.
-Allow DNS/NTP and outbound HTTPS to APT, release, chart, and image sources. Use tunnels for ports 3000 and 9090 and for Argo's internal services. NFS is root-squashed and restricted to the five workload Kubernetes nodes. Configure per-workload permissions and encryption for sensitive data.
+Allow DNS/NTP and outbound HTTPS to APT, release, chart, and image sources. Use SSH tunnels for Jenkins and Argo CD. NFS is root-squashed and restricted to the five workload Kubernetes nodes. Configure per-workload permissions and encryption for sensitive data.
 
 ## Add the third master to an existing lab
 
@@ -32,11 +32,10 @@ Confirm that `k8s-master-03` is reachable at `192.168.1.111` and trust its SSH h
 make common
 make kubernetes
 make storage
-make monitoring
 make verify
 ```
 
-The Kubernetes stage enrolls the new etcd peer as a learner, starts it with the existing cluster configuration, and promotes it after it catches up. It then joins the new master to Kubernetes and configures its default kubeconfig. Storage and monitoring pick up the additional node when those stages run. [etcd runtime reconfiguration](https://etcd.io/docs/v3.6/op-guide/runtime-configuration/)
+The Kubernetes stage enrolls the new etcd peer as a learner, starts it with the existing cluster configuration, and promotes it after it catches up. It then joins the new master to Kubernetes and configures its default kubeconfig. The storage stage adds the new node to the NFS export rules. [etcd runtime reconfiguration](https://etcd.io/docs/v3.6/op-guide/runtime-configuration/)
 
 ## Verify and troubleshoot
 
@@ -58,8 +57,9 @@ sudo etcdctl --endpoints=https://192.168.1.101:2379 --cacert=/etc/kubernetes/pki
 sudo exportfs -v
 # On harbor-01
 cd /opt/orderly/harbor && sudo docker compose ps
-# On monitoring-01
-cd /opt/orderly-monitoring && sudo docker compose ps
+# On jenkins-01
+cd /opt/orderly-jenkins && sudo docker compose ps
+curl -fsS -o /dev/null http://127.0.0.1:8080/login
 ```
 
 If kubeadm partially initialized a node, diagnose containerd/kubelet logs and existing static Pod manifests. Do not automatically run kubeadm reset, remove /var/lib/etcd or restore an arbitrary snapshot. Never recreate the CA independently.
@@ -79,5 +79,5 @@ If kubeadm partially initialized a node, diagnose containerd/kubelet logs and ex
 - Take encrypted etcd snapshots from one healthy external member with etcdctl and copy them off the physical Proxmox server:
   `sudo etcdctl --endpoints=https://192.168.1.101:2379 --cacert=/etc/kubernetes/pki/etcd/ca.crt --cert=/etc/kubernetes/pki/apiserver-etcd-client.crt --key=/etc/kubernetes/pki/apiserver-etcd-client.key snapshot save /root/orderly-etcd.db`
 - Verify snapshots with etcdutl snapshot status. Protect the external CA/signing key at /root/orderly-etcd-pki, and both clusters' /etc/kubernetes/pki directories. The management cluster's local etcd needs its own backup. Back up cluster manifests/secrets with access control.
-- Use supported Harbor backup procedures (database and registry data, config, CA), independent NFS data backups, and Grafana/Prometheus volume backups. Keep encrypted copies away from the single Proxmox host. No automated destructive restore is supplied.
-- Rotate the Argo and metrics service account token Secrets through Kubernetes and rerun their respective stages to refresh copies; revoke old tokens only after verifying access. For certificates, plan rotation **before** expiry. These bootstrap certs are not an automated certificate lifecycle.
+- Use supported Harbor backup procedures (database and registry data, config, CA), independent NFS data backups, and backups of the Jenkins home volume `orderly-jenkins_jenkins_home`. Keep encrypted copies away from the single Proxmox host. No automated destructive restore is supplied.
+- Rotate the Argo CD service account token through Kubernetes and rerun the Argo CD stage. Revoke old tokens after verifying access. For certificates, plan rotation **before** expiry. These bootstrap certs are not an automated certificate lifecycle.

@@ -17,7 +17,7 @@
     - not ansible_check_mode
     - cloud_init_result.rc == 2
 
-- name: Install baseline packages and host metrics exporter
+- name: Install baseline packages
   ansible.builtin.apt:
     name:
       - ca-certificates
@@ -26,7 +26,6 @@
       - openssl
       - chrony
       - jq
-      - prometheus-node-exporter
     state: present
     update_cache: true
     cache_valid_time: 3600
@@ -49,11 +48,14 @@
       {{ hostvars[host].ansible_host }} {{ host }}
       {% endfor %}
 
-- name: Enable time sync and exporter
+- name: Enable time sync
   ansible.builtin.systemd:
-    name: "{{ item }}"
+    name: chrony
     enabled: true
     state: started
-  loop:
-    - chrony
-    - prometheus-node-exporter
+
+- name: Remove the former host metrics exporter
+  ansible.builtin.apt:
+    name: prometheus-node-exporter
+    state: absent
+    lock_timeout: 300

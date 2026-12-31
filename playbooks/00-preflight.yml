@@ -20,11 +20,11 @@
           - groups['worker'] | length == 2
           - groups['argocd'] | length == 1
           - groups['harbor'] | length == 1
-          - groups['monitoring'] | length == 1
+          - groups['jenkins'] | length == 1
           - groups['storage'] | length == 1
           - groups['etcd'] | sort == (groups['control_plane'] + groups['storage']) | sort
           - groups['argocd'] | intersect(groups['kubernetes']) | length == 0
-          - groups['monitoring'] | intersect(groups['kubernetes']) | length == 0
+          - groups['jenkins'] | intersect(groups['kubernetes']) | length == 0
           - kube_api_vip not in (groups['all'] | map('extract', hostvars, 'ansible_host') | list)
       run_once: true
     - name: Validate secrets
@@ -37,7 +37,6 @@
       loop:
         - "{{ vault_harbor_admin_password | default('') }}"
         - "{{ vault_harbor_db_password | default('') }}"
-        - "{{ vault_grafana_admin_password | default('') }}"
       no_log: true
       run_once: true
     - name: Display available resources

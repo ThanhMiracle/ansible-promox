@@ -1,0 +1,14 @@
+services:
+  jenkins:
+    image: "{{ jenkins_image }}"
+    restart: unless-stopped
+    ports:
+      - "{{ jenkins_bind_address }}:{{ jenkins_http_port }}:8080"
+    environment:
+      JENKINS_JAVA_OPTS: "-Xms512m -Xmx2g"
+    mem_limit: 3g
+    volumes:
+      - jenkins_home:/var/jenkins_home
+
+volumes:
+  jenkins_home:
